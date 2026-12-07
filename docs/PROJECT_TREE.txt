@@ -1,0 +1,57 @@
+perp-funding-factors/ (Review Package Structure)
+
+  .gitignore (62 bytes)
+  DATABASE_SCHEMA.md (10,869 bytes)
+  EXECUTION_LOG.md (4,532 bytes)
+  FEATURE_DICTIONARY.md (4,215 bytes)
+  MODEL_CONFIG.md (3,266 bytes)
+  PIPELINE_FLOW.md (3,043 bytes)
+  README.md (4,067 bytes)
+  WORKSPACE_README.md (1,058 bytes)
+  check_network.py (1,605 bytes)
+  pyproject.toml (67 bytes)
+  requirements.txt (347 bytes)
+  setup_env.sh (874 bytes)
+  DATA_SAMPLES/
+    gold_delisting_pre_study_sample.csv (1,051 bytes)
+    gold_perp_panel_8h_sample.csv (60,219 bytes)
+    gold_risk_alerts_8h_sample.csv (37,122 bytes)
+    meta_dq_results_sample.csv (1,794 bytes)
+    silver_dim_symbol_sample.csv (15,035 bytes)
+    silver_funding_sample.csv (6,630 bytes)
+    silver_klines_8h_sample.csv (10,403 bytes)
+    silver_metrics_5m_sample.csv (10,263 bytes)
+    silver_premium_8h_sample.csv (7,963 bytes)
+  data/
+    dq_report.md (2,364 bytes)
+    universe.json (6,786 bytes)
+  reports/
+    market_risk_report.md (3,313 bytes)
+    figures/
+      01_risk_threshold_tradeoff.png (83,388 bytes)
+      02_oot_pr_curve.png (66,675 bytes)
+      03_delisting_pre_study.png (55,840 bytes)
+  src/
+    __init__.py (0 bytes)
+    analysis/
+      __init__.py (0 bytes)
+      market_risk_report.py (15,971 bytes)
+    etl/
+      __init__.py (0 bytes)
+      build_silver.py (19,060 bytes)
+      parse.py (5,536 bytes)
+    ingest/
+      __init__.py (0 bytes)
+      binance_vision.py (16,812 bytes)
+    mart/
+      __init__.py (0 bytes)
+      build_gold.py (15,262 bytes)
+  tests/
+    test_pipeline.py (3,664 bytes)
+
+Excluded large / runtime artifacts (present locally only):
+  - data/raw/ (~1.8 GB raw Binance zip files)
+  - data/warehouse.duckdb (~2.5 GB DuckDB binary)
+  - data/manifest.csv (~52 MB download audit log)
+  - ../.venv/ (Python virtual environment)
+  - __pycache__/ and .pytest_cache/
