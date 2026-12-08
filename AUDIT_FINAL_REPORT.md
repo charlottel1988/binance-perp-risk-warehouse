@@ -34,10 +34,10 @@
 | 维度 | 修复前 (`c3461c5`) | 修复后 (`audit/final-business-validity`) |
 | --- | --- | --- |
 | 10 条/天告警预算实际量 | `LogisticRegression` 28.7 条/天（实为固定阈值） | **Strict Online 严格 10.0 条/天**（全模型统一 24h 冷却） |
-| 告警 Lead vs Concurrent 诚实拆解 | 未拆分（混为一谈） | `LogisticRegression` 总召回 **`50.77%`** / True OI 覆盖 **`33.86%`**（复核 `2.5` 次/事件），但纯事前 Lead 召回 **`11.97%`** 低于 `SimpleVol` (`16.58%`)，优势主要在当期并发响应 (`45.73%`) |
+| 告警 Lead vs Concurrent 诚实拆解 | 未拆分（混为一谈） | **注：新旧风险事件定义不同（旧版用预测点 `y=1`，新版用实际 bar 冲击），禁止直接将新旧召回率对比解释为纯模型提升。** 新版下 `LogisticRegression` 总召回 **`50.77%`** / True OI 覆盖 **`33.86%`**（复核 `2.5` 次/事件），但纯事前 Lead 召回 **`11.97%`** 低于 `SimpleVol` (`16.58%`)，优势主要在当期并发响应 (`45.73%`) |
 | 风控回测 vs 同均敞口静态减仓 | 无静态减仓对比；旧仓未平可超 100% | `Rule_Control` (88.4% 均敞口) 相对同均敞口 `Const_Delev_88pct`：MaxDD **`-68.32%` vs `-73.66%`**、CVaR **`-7.03%` vs `-7.38%`**；`ML_Control` 收益与夏普弱于静态减仓（如实保留） |
-| 独立因子数量 & 显著数 | 24 因子（含 3 重复） | **21 独立因子**，`15/21` 通过 5% BH-FDR (HAC lag=3)，`10/21` 样本内外同正 |
-| 组合优化（无未来下架退出 + 1.0× 总杠杆） | `06_InvVol_Cap_BTCBetaNeutral` OOS Sharpe `1.45`, MaxDD `-17.22%` | `04_InvVol_Cap5pct_BTCBetaNeutral`（因果 24h 停牌退出，权益误差 `$0.00000001`）：Full Sharpe **`+1.35`**、Non-Blind OOS Sharpe **`+1.72`**、OOS MaxDD **`-16.37%`**、`|BTC Beta| = 0.0110` |
+| 独立因子数量 & 显著数 | 24 因子（含 3 重复） | **21 独立因子**，`15/21` 通过 5% BH-FDR (HAC lag=3)，`10/21` 在 Purged Train 与非盲测固定切分 OOS (`2025–2026`) 同正（并补充 3 窗口滚动 Walk-Forward `WF1 24H2 / WF2 2025 / WF3 2026`） |
+| 组合优化（对比新版基准 `+1.23`，不与旧版 `0.75` 直接比较） | 新版基准 `01_Baseline_Basis_EW_24h`: Full `+1.00`, Non-Blind OOS **`+1.23`**, MaxDD `-29.43%` | `04_InvVol_Cap5pct_BTCBetaNeutral`（模拟估值停牌退出，权益误差 `$0.00000001`）：Full Sharpe **`+1.35`**、Non-Blind OOS Sharpe **`+1.72`**、OOS MaxDD **`-16.37%`**、`|BTC Beta| = 0.0110`；**四阶段杠杆**：目标 **`1.000×`**（断言通过）/ 成交后 `1.001×` / 盘中 MTM `1.208×`；**BTC 对冲例外**（上限 40%，实测最大 `31.83%`）；**锁定持仓**：96 bars（最大 `6.97%`）；**不利停牌退出折价敏感性**（1%/5%/15%/30%）：OOS Sharpe `+1.72 / +1.65 / +1.48 / +1.22`；**持仓资金费覆盖率 `99.95%`**（64 个缺失 bar，10 bps 不利填补下 Sharpe 维持 `+1.72`） |
 
 ---
 
@@ -62,5 +62,5 @@
 ---
 
 ## 8. 允许写入简历的真实成果表述
-- **中文**：基于 Binance 官方历史归档（24.4 万文件、5,240 万行 5m 指标、470 个永续合约含 149 个历史推断下架合约）构建 DuckDB 分层数仓与 14 项自动化 DQ 校验；在严格在线 10 条/天告警预算与 24h 冷却约束下评估 5 类风险模型（LogReg 总事件召回 50.8%、真实 OI 风险覆盖率 33.9%，复核工作量较波动率基线降 44%，并如实披露事前 Lead 与当期并发差异）；完成 21 个去重因子的 Purged 切分与 HAC-FDR 检验，及因果退出约束下的基差组合优化（OOS 费后 Sharpe 1.72、MaxDD -16.4%、`|BTC Beta|` 0.011，非盲测样本）。
-- **English**: Built a DuckDB medallion warehouse on 244K official Binance archive files (52.4M 5m rows across 470 USDT-M contracts including 149 history-inferred delisted contracts) with 14 automated DQ checks; evaluated 5 risk models under a strict online 10-alerts/day budget with 24h cooldown (LogReg achieved 50.8% realized-shock recall and 33.9% true OI-weighted coverage, cutting reviews/event by 44% vs. volatility baseline while honestly separating lead vs. concurrent recall); conducted purged HAC-FDR testing on 21 distinct factors and causal-exit constrained portfolio optimization (non-blind OOS net Sharpe 1.72, MaxDD -16.4%, `|BTC Beta|` 0.011).
+- **中文**：基于 Binance 官方历史归档（24.4 万文件、5,240 万行 5m 指标、470 个永续合约含 149 个历史推断下架合约）构建 DuckDB 分层数仓与 14 项自动化 DQ 校验；在严格在线 10 条/天告警预算与 24h 冷却约束下评估 5 类风险模型（LogReg 对实际冲击事件总召回 50.8%、真实 OI 覆盖率 33.9%，复核工作量较波动率基线降 44%，并如实披露事前 Lead 与当期并发差异）；完成 21 个去重因子的 Purged 切分与 HAC-FDR 检验，及约束下的基差组合优化（相对新版基准非盲测 OOS Sharpe 1.23 提升至 1.72、MaxDD -16.4%、`|BTC Beta|` 0.011，附 1%–30% 停牌折价与 4 阶段杠杆敏感性）。
+- **English**: Built a DuckDB medallion warehouse on 244K official Binance archive files (52.4M 5m rows across 470 USDT-M contracts including 149 history-inferred delisted contracts) with 14 automated DQ checks; evaluated 5 risk models under a strict online 10-alerts/day budget with 24h cooldown (LogReg achieved 50.8% realized-shock recall and 33.9% true OI-weighted coverage, cutting reviews/event by 44% vs. volatility baseline while honestly separating lead vs. concurrent recall); conducted purged HAC-FDR testing on 21 distinct factors and constrained portfolio optimization (improving non-blind OOS net Sharpe from 1.23 new baseline to 1.72, MaxDD -16.4%, `|BTC Beta|` 0.011, with 4-stage leverage & 1%–30% adverse halt-exit sensitivity).
