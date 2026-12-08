@@ -1,0 +1,271 @@
+{
+  "audit_seed": 42,
+  "manifest_summary": {
+    "total_manifest_entries": 366734,
+    "status_counts": {
+      "ok": 244025,
+      "missing": 115257,
+      "error:URLError": 7452
+    },
+    "ok_total_bytes": 2114771197,
+    "sample_20_ok_entries": [
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-01.zip",
+        "status": "ok",
+        "sha256": "c45c93cd0a75f2fbf9d0bf32eb49f8604fae2f33094b2f9a5bd2e648414844d0",
+        "bytes": 5623,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-09.zip",
+        "status": "ok",
+        "sha256": "495a61695bb3431ee5ea0e9e7efbe1c5d87fdb12a37a4db057849b866e661ea4",
+        "bytes": 5261,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-10.zip",
+        "status": "ok",
+        "sha256": "e536712fb576a7b2c05db3b507530f5c1eaef5b32b19ce2095280a00f376b735",
+        "bytes": 5481,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-03.zip",
+        "status": "ok",
+        "sha256": "c19b8ccbc61e118f7df96dc5f30059f5868500ffa76dd3580ab002ed3fb557e4",
+        "bytes": 5607,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-01.zip",
+        "status": "ok",
+        "sha256": "228fd74871ed3c617230e8c530f182c5d046f69aa3a1957c5c107dfd46041b42",
+        "bytes": 5530,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-04.zip",
+        "status": "ok",
+        "sha256": "9b3037e74a9bb06a329a5a1fae438b94e03c6906f015f3e72ed3d2165f0d9398",
+        "bytes": 5412,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-11.zip",
+        "status": "ok",
+        "sha256": "330da4982cea8a552f7506054325e9368dd8a48471decca64bd5276f5d08a96f",
+        "bytes": 5333,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-05.zip",
+        "status": "ok",
+        "sha256": "9bcbe79b7d25942da411665b0f91828e9c0a8badddd4ec3d12a7278de813557a",
+        "bytes": 5575,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-08.zip",
+        "status": "ok",
+        "sha256": "81fdbad147ff0734b77a681587769e1a6a9d1c4337273bf46e8c7f31992ff4d5",
+        "bytes": 5470,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-03.zip",
+        "status": "ok",
+        "sha256": "3e57362f148a445ec253a13f47faaa6cfffade5d68c355438adb135625de1b62",
+        "bytes": 5672,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-06.zip",
+        "status": "ok",
+        "sha256": "3f06a06fa0cac37d869ada73328602c0ab6b840703b317370342dee2bdceef2e",
+        "bytes": 5444,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-02.zip",
+        "status": "ok",
+        "sha256": "037ae7d65dc6f0434fef18dc4b4dd7b2666f0359fe2977c19bb675c18162e2f7",
+        "bytes": 5294,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2023-07.zip",
+        "status": "ok",
+        "sha256": "cf9f8b9d505e0f2ab51e574d6700648a46f658393aa673220cb691da5ccdee5c",
+        "bytes": 5503,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-05.zip",
+        "status": "ok",
+        "sha256": "7c9b8d1c0beaa974e516cba5915ebe7ddb56ce5e413aff3b0f25935196cffbb1",
+        "bytes": 5561,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-07.zip",
+        "status": "ok",
+        "sha256": "37a7718bd8d7949774c02eb1ac552d4fbebe6a48f5bd63b880d3a0242643f02f",
+        "bytes": 5551,
+        "fetched_at": "2026-11-30T06:20:06+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-11.zip",
+        "status": "ok",
+        "sha256": "88c981b40cf82a42f47bb659872667e8b578b4b16dfb400e12dd0bb3cd7fcd43",
+        "bytes": 5482,
+        "fetched_at": "2026-11-30T06:20:06+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-10.zip",
+        "status": "ok",
+        "sha256": "cbeba0329cc681b5b03bf574640f309caabe10ae39c71e92170745cb2488746e",
+        "bytes": 5534,
+        "fetched_at": "2026-11-30T06:20:06+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-09.zip",
+        "status": "ok",
+        "sha256": "167ed4f9f3b7c8089e4ca35106d07eb4b836a6644155e9d2b014ac0227f77a3a",
+        "bytes": 5397,
+        "fetched_at": "2026-11-30T06:20:06+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2025-01.zip",
+        "status": "ok",
+        "sha256": "e3547fb88b8a0ac17e4ae16f09f31c801bb0fc9e7e4d4a3fcdf76d45b2c306a1",
+        "bytes": 5611,
+        "fetched_at": "2026-11-30T06:20:06+00:00"
+      },
+      {
+        "url": "https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/8h/BTCUSDT-8h-2024-06.zip",
+        "status": "ok",
+        "sha256": "6403c931c966fcab26a7c2d93f12f4b96f647fb4f5402fced3bce1596551d299",
+        "bytes": 5346,
+        "fetched_at": "2026-11-30T06:20:05+00:00"
+      }
+    ]
+  },
+  "etl_failures_count": 0,
+  "coverage_matrix_span": {
+    "min_date": "2023-01-01",
+    "max_date": "2026-11-30",
+    "rows": 771944,
+    "symbols": 464
+  },
+  "delisting_status_breakdown": [
+    {
+      "verification_status": "inferred_active_from_latest_bar",
+      "instrument_status": "ACTIVE",
+      "is_inferred_delisted": false,
+      "n_symbols": 315
+    },
+    {
+      "verification_status": "inferred_from_market_termination",
+      "instrument_status": "INFERRED_DELISTED_OR_HALTED",
+      "is_inferred_delisted": true,
+      "n_symbols": 149
+    }
+  ],
+  "fixed_seed_raw_zip_reconciliation": {
+    "klines_8h": [
+      {
+        "zip_file": "NULSUSDT-8h-2026-06.zip",
+        "sha256_prefix": "cbd1ba30460b78b1",
+        "symbol": "NULSUSDT",
+        "open_time_ms": 1780358400000,
+        "raw_open": 0.0313,
+        "raw_close": 0.0313,
+        "silver_match": true,
+        "gold_match": false
+      },
+      {
+        "zip_file": "XAUUSDT-8h-2026-04.zip",
+        "sha256_prefix": "8d4d3aaa52eb032c",
+        "symbol": "XAUUSDT",
+        "open_time_ms": 1777363200000,
+        "raw_open": 4635.68,
+        "raw_close": 4589.2,
+        "silver_match": true,
+        "gold_match": true
+      },
+      {
+        "zip_file": "URNMUSDT-8h-2026-11-14.zip",
+        "sha256_prefix": "822627f5e0df7cb5",
+        "symbol": "URNMUSDT",
+        "open_time_ms": 1794643200000,
+        "raw_open": 39.66,
+        "raw_close": 39.41,
+        "silver_match": true,
+        "gold_match": true
+      },
+      {
+        "zip_file": "BWETUSDT-8h-2026-11-26.zip",
+        "sha256_prefix": "c8e6a73d7d67c4aa",
+        "symbol": "BWETUSDT",
+        "open_time_ms": 1795708800000,
+        "raw_open": 835.52,
+        "raw_close": 835.33,
+        "silver_match": true,
+        "gold_match": true
+      },
+      {
+        "zip_file": "NAVERUSDT-8h-2026-11-06.zip",
+        "sha256_prefix": "dadc154dcfaf1ae0",
+        "symbol": "NAVERUSDT",
+        "open_time_ms": 1793952000000,
+        "raw_open": 138.79,
+        "raw_close": 138.98,
+        "silver_match": true,
+        "gold_match": true
+      }
+    ],
+    "funding": [
+      {
+        "zip_file": "SOLUSDT-fundingRate-2024-01.zip",
+        "sha256_prefix": "6b514b6c2bb67ff0",
+        "symbol": "SOLUSDT",
+        "funding_time_ms": 1706342400000,
+        "raw_funding_rate": 0.0001,
+        "silver_match": true
+      },
+      {
+        "zip_file": "AMZNUSDT-fundingRate-2026-04.zip",
+        "sha256_prefix": "2f222bc3f868f592",
+        "symbol": "AMZNUSDT",
+        "funding_time_ms": 1777248000001,
+        "raw_funding_rate": 0.00206824,
+        "silver_match": true
+      },
+      {
+        "zip_file": "CRMUSDT-fundingRate-2026-07.zip",
+        "sha256_prefix": "05c88ca1a8b7be0a",
+        "symbol": "CRMUSDT",
+        "funding_time_ms": 1784937600001,
+        "raw_funding_rate": 0.0,
+        "silver_match": true
+      },
+      {
+        "zip_file": "XLMUSDT-fundingRate-2025-02.zip",
+        "sha256_prefix": "0b7f7e19297e2277",
+        "symbol": "XLMUSDT",
+        "funding_time_ms": 1739059200000,
+        "raw_funding_rate": -0.00012802,
+        "silver_match": true
+      },
+      {
+        "zip_file": "EWYUSDT-fundingRate-2026-11.zip",
+        "sha256_prefix": "d7c809f432f1d6ee",
+        "symbol": "EWYUSDT",
+        "funding_time_ms": 1794124800001,
+        "raw_funding_rate": 0.0,
+        "silver_match": true
+      }
+    ]
+  }
+}

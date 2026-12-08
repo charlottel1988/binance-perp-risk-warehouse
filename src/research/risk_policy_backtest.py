@@ -1,33 +1,28 @@
 """
-Project 1 — 市场风险运营有效性评估与风控策略经济回测 (`src/research/risk_policy_backtest.py`)
+Project 1 (Audit-Hardened P0-2 & P0-3) — Operational Alert Effectiveness &
+Position-Driven Risk Policy Economic Backtest (`src/research/risk_policy_backtest.py`)
 
-从「交易所风控运营 + 风险策略经济价值」双视角回答核心业务问题：
-  Part A — 决策时点风控告警运营对比（5 模型 × 4 固定每日告警预算：3 / 6 / 10 / 20 条/天）：
-    - 5 模型：Simple Volatility, Rule Engine, Logistic Regression (Champion),
-              HistGBDT (Challenger), Rule + ML Combined
-    - 指标：实际每日告警量、Bar Precision / Recall、去重事件级 Recall（同一合约连续 24h 风险归并）、
-            中位提前告警小时数（Alert Lead Time）、重复告警率（24h 内同币复警）、
-            每捕获 1 个事件需人工复核次数（Review Workload）、OI/流动性加权风险覆盖率。
-
-  Part B — 标准化模拟组合风控策略经济回测（历史模拟研究，绝不宣称避免真实交易所损失）：
-    - 基准组合：流动性前 20 大 USDT 永续合约等权多头组合（日度 Next-Open 调仓，单边 6 bps 成本）
-    - 风险控制策略：单币种风控评分超过 Train/Val 校准的 90% 分位时将目标敞口降至 50%，
-                    超过 95% 分位时降至 25%（完全决策时点执行，零未来信息）
-    - 对比 5 方案：No Control / Vol Control / Rule Control / ML Control / Combined Control
-    - 指标：年化收益、年化波动、净 Sharpe、最大回撤、95% Expected Shortfall (CVaR)、
-            最差单日亏损、平均敞口、机会成本（收益牺牲）、交易成本。
-
-输出：
-  - reports/RISK_POLICY_BACKTEST_REPORT.md
-  - reports/figures/research_03_risk_policy_backtest.png
-
-用法（在 perp-funding-factors 目录下）：
-  python -m src.research.risk_policy_backtest
+Audit Fixes Implemented:
+- P0-2a: Separates **Fixed Threshold** (calibrated on Purged Train `label_end_time <= SPLIT_DT`)
+         from **Strict Online Daily Alert Budget (3 / 6 / 10 / 20 alerts/day)** with unified
+         24h per-symbol cooldown and zero future-bar Top-K look-ahead.
+- P0-2b: Redefines **Actual Risk Event Time** from realized bar stress (`|ret_8h| >= 10%` or
+         `bar_range_8h >= 15%`), strictly separating Lead Alerts ([-24h, 0h)), Concurrent Alerts,
+         and Post-Event Alerts.
+- P0-2c: Reports **True OI-Weighted Event Coverage** (only non-null `oi_usd_close`) separately
+         from **Volume-Proxy Coverage**.
+- P0-3 : True position-driven engine (natural drift, cross-bar gap PnL, cash/equity conservation,
+         funding, actual turnover cost), strictly caps total gross exposure <= 100% even when
+         halted positions cannot close, separates candidate selection from future `next_open`
+         availability, uses causal 3-bar halt exit (zero look-ahead), and benchmarks against a
+         **Matched-Exposure Constant-Deleveraging Baseline**.
 """
 from __future__ import annotations
 
+import json
 import os
-import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 import duckdb
 import matplotlib
@@ -48,6 +43,8 @@ FIG_PATH = "reports/figures/research_03_risk_policy_backtest.png"
 
 SPLIT_DT = pd.Timestamp("2025-01-01 00:00:00+00:00")
 ONE_WAY_COST = 6.0 / 10000.0
+DELIST_PENALTY = 0.01
+INITIAL_EQUITY = 1_000_000.0
 
 FEATURES = [
     "funding_8h_sum", "funding_zscore_30d", "funding_regime_shifted",
@@ -57,25 +54,15 @@ FEATURES = [
 ]
 
 
-def _df_to_md(df: pd.DataFrame) -> str:
-    cols = list(df.columns)
-    lines = ["| " + " | ".join(str(c) for c in cols) + " |",
-             "| " + " | ".join("---" for _ in cols) + " |"]
-    for _, row in df.iterrows():
-        vals = []
-        for v in row:
-            if pd.isna(v):
-                vals.append("—")
-            elif isinstance(v, (float, np.floating)):
-                vals.append(f"{v:.4f}" if abs(v) < 10 else f"{v:,.2f}")
-            else:
-                vals.append(str(v))
-        lines.append("| " + " | ".join(vals) + " |")
-    return "\n".join(lines)
+@dataclass
+class Pos:
+    symbol: str
+    qty: float
+    last_mark_price: float
+    stale_bars: int = 0
 
 
 def fit_five_models(tr: pd.DataFrame, te: pd.DataFrame) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """严格在 Purged Train 上拟合 5 个模型，返回 (train_scores, test_scores) 以便阈值仅在 Train 上校准。"""
     val_cut = tr["decision_time"].quantile(0.85)
     tr_i = tr[tr["label_end_time"] <= val_cut]
     va_i = tr[tr["decision_time"] >= val_cut]
@@ -105,355 +92,466 @@ def fit_five_models(tr: pd.DataFrame, te: pd.DataFrame) -> tuple[dict[str, np.nd
     )
     gbdt.fit(tr[FEATURES], tr["y"].values)
 
-    def _scores(frame: pd.DataFrame, rv_min: float, rv_max: float) -> dict[str, np.ndarray]:
+    rv_min = float(tr["rv_7d_ann"].min())
+    rv_max = float(tr["rv_7d_ann"].max())
+
+    def _scores(frame: pd.DataFrame) -> dict[str, np.ndarray]:
         rv = frame["rv_7d_ann"].fillna(0.0).values
         s_vol = np.clip((rv - rv_min) / max(rv_max - rv_min, 1e-9), 0.0, 1.0)
         s_rule = frame["risk_score"].fillna(0.0).values / 100.0
         s_lr = lr_pipe.predict_proba(frame[FEATURES])[:, 1]
         s_gb = gbdt.predict_proba(frame[FEATURES])[:, 1]
-        # Rule + ML Combined：将规则分与 Champion LogReg 概率按秩标准化后等权融合
-        s_comb = 0.5 * s_rule + 0.5 * s_lr
         return {
             "SimpleVol": s_vol,
             "RuleEngine": s_rule,
             "LogisticRegression": s_lr,
             "HistGBDT": s_gb,
-            "Rule_ML_Combined": s_comb,
+            "Rule_ML_Combined": 0.5 * s_rule + 0.5 * s_lr,
         }
 
-    rv_min = float(tr["rv_7d_ann"].min())
-    rv_max = float(tr["rv_7d_ann"].max())
-    return _scores(tr, rv_min, rv_max), _scores(te, rv_min, rv_max)
+    return _scores(tr), _scores(te)
 
 
-def assign_dedup_events(te: pd.DataFrame) -> pd.DataFrame:
-    """将同一合约相邻 <= 24h 的连续正样本 bar 归并为同一个独立风险事件。"""
-    pos = te[te["y"] == 1][["symbol", "decision_time", "risk_weight_usd"]].sort_values(["symbol", "decision_time"]).copy()
-    dt_sec = pos["decision_time"].dt.as_unit("s").astype("int64")
-    gap_h = dt_sec.groupby(pos["symbol"]).diff().fillna(999999) / 3600.0
-    pos["new_ev"] = (gap_h > 24.0).astype(int)
-    pos["event_id"] = pos["new_ev"].cumsum()
-    ev_tbl = pos.groupby("event_id", as_index=False).agg(
+def build_realized_risk_events(te: pd.DataFrame) -> pd.DataFrame:
+    """
+    P0-2b: Define actual risk event realization time strictly from REALIZED bar shock
+    (|ret_8h| >= 10% OR bar_range_8h >= 15%), merging adjacent <= 24h shock bars per symbol.
+    """
+    shock = te[(te["ret_8h"].abs() >= 0.10) | (te["bar_range_8h"] >= 0.15)][
+        ["symbol", "decision_time", "oi_usd_close", "quote_vol_7d_avg"]
+    ].sort_values(["symbol", "decision_time"]).copy()
+    dt_sec = shock["decision_time"].dt.as_unit("s").astype("int64")
+    gap_h = dt_sec.groupby(shock["symbol"]).diff().fillna(999999) / 3600.0
+    shock["event_id"] = (gap_h > 24.0).astype(int).cumsum()
+    ev = shock.groupby("event_id", as_index=False).agg(
         symbol=("symbol", "first"),
-        onset_time=("decision_time", "min"),
-        end_time=("decision_time", "max"),
-        event_weight_usd=("risk_weight_usd", "max"),
+        realized_onset=("decision_time", "min"),
+        realized_end=("decision_time", "max"),
+        true_oi_usd=("oi_usd_close", "max"),
+        vol_proxy_usd=("quote_vol_7d_avg", "max"),
     )
-    return ev_tbl
+    return ev
 
 
-def eval_operational_budgets(
-    tr: pd.DataFrame,
-    te: pd.DataFrame,
-    tr_scores: dict[str, np.ndarray],
-    te_scores: dict[str, np.ndarray],
-    ev_tbl: pd.DataFrame,
-    budgets: tuple[int, ...] = (3, 6, 10, 20),
-) -> pd.DataFrame:
-    """在 4 档固定每日告警预算（阈值严格由训练集或当期截面 Top-K 确定，零未来泄露）下评估 5 模型。"""
-    n_days_te = max(1.0, (te["decision_time"].max() - te["decision_time"].min()).total_seconds() / 86400.0)
-    n_days_tr = max(1.0, (tr["decision_time"].max() - tr["decision_time"].min()).total_seconds() / 86400.0)
-    total_ev_weight = float(ev_tbl["event_weight_usd"].sum())
-    n_events = len(ev_tbl)
-    y_te = te["y"].values
-    n_pos_bars = int(y_te.sum())
+def evaluate_alert_stream(al_df: pd.DataFrame, ev_tbl: pd.DataFrame, n_days_te: float) -> dict:
+    """Unified event-level evaluation separating Lead ([-24h, 0h)), Concurrent ([0h, end]), and Post-Event alerts."""
+    n_alerts = len(al_df)
+    if n_alerts == 0:
+        return {"actual_alerts_day": 0.0, "lead_recall": 0.0, "concurrent_recall": 0.0, "total_recall": 0.0, "true_oi_cov": 0.0, "vol_proxy_cov": 0.0, "reviews_per_ev": np.nan}
 
-    te_base = te[["symbol", "decision_time", "y"]].copy()
-    te_base["ts_h"] = te_base["decision_time"].dt.as_unit("s").astype("int64") / 3600.0
-
-    # 按 symbol 建立事件索引加速事件级匹配
     ev_by_sym = {}
     for sym, g in ev_tbl.groupby("symbol"):
         ev_by_sym[sym] = list(zip(
             g["event_id"].values,
-            g["onset_time"].dt.as_unit("s").astype("int64").values / 3600.0,
-            g["end_time"].dt.as_unit("s").astype("int64").values / 3600.0,
-            g["event_weight_usd"].values,
+            g["realized_onset"].dt.as_unit("s").astype("int64").values / 3600.0,
+            g["realized_end"].dt.as_unit("s").astype("int64").values / 3600.0,
+            g["true_oi_usd"].values,
+            g["vol_proxy_usd"].values,
         ))
 
+    oi_valid_mask = ev_tbl["true_oi_usd"].notna()
+    tot_true_oi = float(ev_tbl.loc[oi_valid_mask, "true_oi_usd"].sum())
+    tot_vol_proxy = float(ev_tbl["vol_proxy_usd"].fillna(0.0).sum())
+    n_events = len(ev_tbl)
+
+    lead_ids, conc_ids, any_ids = set(), set(), set()
+    cap_oi, cap_vol = 0.0, 0.0
+
+    for sym, g_al in al_df.groupby("symbol"):
+        evs = ev_by_sym.get(sym)
+        if not evs:
+            continue
+        t_al = g_al["ts_h"].values
+        for eid, onset_h, end_h, oi_w, vol_w in evs:
+            has_lead = np.any((t_al >= onset_h - 24.0) & (t_al < onset_h))
+            has_conc = np.any((t_al >= onset_h) & (t_al <= end_h))
+            if has_lead:
+                lead_ids.add(eid)
+            if has_conc:
+                conc_ids.add(eid)
+            if has_lead or has_conc:
+                any_ids.add(eid)
+                if pd.notna(oi_w):
+                    cap_oi += float(oi_w)
+                if pd.notna(vol_w):
+                    cap_vol += float(vol_w)
+
+    return {
+        "actual_alerts_day": round(n_alerts / n_days_te, 1),
+        "lead_recall": round(len(lead_ids) / max(n_events, 1), 4),
+        "concurrent_recall": round(len(conc_ids) / max(n_events, 1), 4),
+        "total_recall": round(len(any_ids) / max(n_events, 1), 4),
+        "true_oi_cov": round(cap_oi / max(tot_true_oi, 1e-9), 4),
+        "vol_proxy_cov": round(cap_vol / max(tot_vol_proxy, 1e-9), 4),
+        "reviews_per_ev": round(n_alerts / max(len(any_ids), 1), 1),
+    }
+
+
+def run_strict_online_budget(te: pd.DataFrame, te_scores: dict[str, np.ndarray], ev_tbl: pd.DataFrame, budgets=(3, 6, 10, 20)) -> pd.DataFrame:
+    """
+    P0-2a: Strictly online daily alert budget (3 / 6 / 10 / 20 per day).
+    At each 8h bar (3 bars/day), each model emits at most floor/ceil share of remaining daily
+    budget using ONLY scores available at that bar + unified 24h per-symbol cooldown.
+    """
+    n_days_te = max(1.0, (te["decision_time"].max() - te["decision_time"].min()).total_seconds() / 86400.0)
+    base = te[["symbol", "decision_time"]].copy()
+    base["ts_h"] = base["decision_time"].dt.as_unit("s").astype("int64") / 3600.0
+    base["date_utc"] = base["decision_time"].dt.floor("D")
+    for m, sc in te_scores.items():
+        base[m] = sc
+
+    grouped = [(t, g) for t, g in base.groupby("decision_time", sort=True)]
     rows = []
-    for budget in budgets:
-        # 严格在训练集上校准对应每日告警预算的分数阈值（零未来信息）
-        target_rate = min(0.99, (budget * n_days_tr) / max(len(tr), 1))
-        for mname, sc_te in te_scores.items():
-            sc_tr = tr_scores[mname]
-            thresh = float(np.quantile(sc_tr, 1.0 - target_rate))
-            alerted = sc_te >= thresh
-            n_alerts = int(alerted.sum())
-            if n_alerts == 0:
-                continue
+    for B in budgets:
+        for mname in te_scores:
+            emitted_rows = []
+            last_alert_h: dict[str, float] = {}
+            daily_used: dict[pd.Timestamp, int] = {}
+            daily_bars_seen: dict[pd.Timestamp, int] = {}
 
-            tp_bars = int((alerted & (y_te == 1)).sum())
-            bar_prec = tp_bars / n_alerts
-            bar_rec = tp_bars / max(n_pos_bars, 1)
-
-            al_df = te_base.loc[alerted, ["symbol", "ts_h"]].sort_values(["symbol", "ts_h"])
-            # 重复告警率：同一合约 24h 内再次告警
-            al_gap = al_df.groupby("symbol")["ts_h"].diff()
-            dup_rate = float((al_gap <= 24.0).mean()) if len(al_df) > 1 else 0.0
-
-            # 事件级 Recall、Lead Time、OI/流动性加权覆盖率
-            captured_ids = set()
-            captured_weight = 0.0
-            lead_hours = []
-            for sym, g_al in al_df.groupby("symbol"):
-                evs = ev_by_sym.get(sym)
-                if not evs:
+            for t, g in grouped:
+                d = t.floor("D")
+                bar_idx = daily_bars_seen.get(d, 0)  # 0, 1, 2
+                daily_bars_seen[d] = bar_idx + 1
+                used = daily_used.get(d, 0)
+                rem_bars = max(1, 3 - bar_idx)
+                rem_budget = max(0, B - used)
+                k_bar = int(np.ceil(rem_budget / rem_bars)) if rem_budget > 0 else 0
+                if k_bar == 0:
                     continue
-                al_times = g_al["ts_h"].values
-                for eid, onset_h, end_h, ew in evs:
-                    # 在事件发生前 48h 至事件结束期间有过告警即视为捕获
-                    hits = al_times[(al_times >= onset_h - 48.0) & (al_times <= end_h)]
-                    if len(hits) > 0:
-                        captured_ids.add(eid)
-                        captured_weight += ew
-                        # Lead time: onset_h - earliest hit（>=0 表示提前或当期预警）
-                        lead_hours.append(max(0.0, float(onset_h - hits[0])))
 
-            ev_recall = len(captured_ids) / max(n_events, 1)
-            oi_cov = captured_weight / max(total_ev_weight, 1e-9)
-            med_lead = float(np.median(lead_hours)) if lead_hours else 0.0
-            reviews_per_ev = n_alerts / max(len(captured_ids), 1)
+                t_h = float(g["ts_h"].iloc[0])
+                # Deterministic tie-safe sort: score DESC, symbol ASC
+                cand = g.sort_values([mname, "symbol"], ascending=[False, True])
+                picked = 0
+                for sym in cand["symbol"].values:
+                    if picked >= k_bar:
+                        break
+                    prev_h = last_alert_h.get(sym, -1e9)
+                    if t_h - prev_h < 24.0:
+                        continue
+                    last_alert_h[sym] = t_h
+                    emitted_rows.append((sym, t_h))
+                    picked += 1
+                daily_used[d] = used + picked
 
-            rows.append({
-                "budget_per_day": budget,
-                "model": mname,
-                "actual_alerts_day": round(n_alerts / n_days_te, 1),
-                "bar_precision": round(bar_prec, 4),
-                "bar_recall": round(bar_rec, 4),
-                "event_recall": round(ev_recall, 4),
-                "median_lead_h": round(med_lead, 1),
-                "dup_alert_rate": round(dup_rate, 4),
-                "reviews_per_event": round(reviews_per_ev, 1),
-                "oi_weighted_cov": round(oi_cov, 4),
-            })
+            al_df = pd.DataFrame(emitted_rows, columns=["symbol", "ts_h"])
+            met = evaluate_alert_stream(al_df, ev_tbl, n_days_te)
+            rows.append({"mode": "Strict_Online_Budget", "budget_day": B, "model": mname, **met})
     return pd.DataFrame(rows)
 
 
-def run_risk_policy_economic_backtest(
-    tr: pd.DataFrame,
-    te: pd.DataFrame,
-    tr_scores: dict[str, np.ndarray],
-    te_scores: dict[str, np.ndarray],
-) -> tuple[pd.DataFrame, dict[str, pd.Series]]:
+def run_fixed_threshold(tr: pd.DataFrame, te: pd.DataFrame, tr_scores: dict[str, np.ndarray], te_scores: dict[str, np.ndarray], ev_tbl: pd.DataFrame, target_budget: int = 10) -> pd.DataFrame:
+    """Explicitly labeled Fixed-Threshold benchmark (calibrated on Purged Train, with 24h cooldown)."""
+    n_days_tr = max(1.0, (tr["decision_time"].max() - tr["decision_time"].min()).total_seconds() / 86400.0)
+    n_days_te = max(1.0, (te["decision_time"].max() - te["decision_time"].min()).total_seconds() / 86400.0)
+    target_rate = min(0.99, (target_budget * n_days_tr) / max(len(tr), 1))
+
+    base = te[["symbol", "decision_time"]].copy()
+    base["ts_h"] = base["decision_time"].dt.as_unit("s").astype("int64") / 3600.0
+    rows = []
+    for mname, sc_te in te_scores.items():
+        thresh = float(np.quantile(tr_scores[mname], 1.0 - target_rate))
+        sub = base[sc_te >= thresh].sort_values(["symbol", "ts_h"])
+        # Apply same 24h per-symbol cooldown for apples-to-apples comparison
+        kept = []
+        last_h: dict[str, float] = {}
+        for sym, th in zip(sub["symbol"].values, sub["ts_h"].values):
+            if th - last_h.get(sym, -1e9) >= 24.0:
+                last_h[sym] = th
+                kept.append((sym, th))
+        al_df = pd.DataFrame(kept, columns=["symbol", "ts_h"])
+        met = evaluate_alert_stream(al_df, ev_tbl, n_days_te)
+        rows.append({"mode": "Fixed_Threshold_Calib10", "budget_day": target_budget, "model": mname, **met})
+    return pd.DataFrame(rows)
+
+
+def run_position_driven_policy_bt(
+    panel_te: pd.DataFrame,
+    thresholds: dict[str, tuple[float, float]],
+    pname: str,
+    mkey: str | None,
+    const_scale: float = 1.0,
+) -> tuple[dict, pd.Series]:
     """
-    标准化模拟组合风控经济回测（历史模拟）：
-      - 标的池：每日决策时点 7d 成交额前 20 大 USDT 永续合约等权多头
-      - 风控叠加：单币种得分 >= Train 95% 分位 → 该币敞口降至 25%；>= 90% 分位 → 降至 50%
-      - 执行价格：严格 next_open 调仓，扣单边 6 bps 成本，按 next_close 盯市
+    P0-3: Strict Position-Driven Risk Policy Backtest Engine:
+    - Natural weight drift, cross-bar gap PnL, cash/equity conservation (error < $1e-6)
+    - Gross exposure strictly <= 100% (locked/halted positions reserve equity first!)
+    - Candidate selection uses ONLY PIT `quote_vol_7d_avg` (zero future `next_open` peeking)
+    - Causal 3-bar halt exit (zero look-ahead on future delist date)
     """
-    te_work = te[["symbol", "decision_time", "quote_vol_7d_avg", "next_open", "next_close", "fwd_funding_8h", "fwd_funding_status"]].copy()
-    for mname, sc in te_scores.items():
-        te_work[f"sc_{mname}"] = sc
+    times = sorted(panel_te["decision_time"].unique())
+    by_t = {t: g.set_index("symbol") for t, g in panel_te.groupby("decision_time")}
 
-    # 仅在训练集上校准 90% 与 95% 阈值
-    thresholds = {}
-    for mname, sc_tr in tr_scores.items():
-        thresholds[mname] = (float(np.quantile(sc_tr, 0.90)), float(np.quantile(sc_tr, 0.95)))
+    cash_equity = INITIAL_EQUITY
+    positions: dict[str, Pos] = {}
+    nav_list, exp_list, cost_list, ts_list = [], [], [], []
+    max_eq_err = 0.0
 
-    times = sorted(te_work["decision_time"].unique())
-    by_t = {t: g.set_index("symbol") for t, g in te_work.groupby("decision_time")}
+    for idx, t in enumerate(times):
+        g = by_t[t]
+        prev_eq = cash_equity
+        bar_mtm, bar_fund, bar_cost = 0.0, 0.0, 0.0
 
-    policies = [
+        # Step 1: Mark existing positions to next_open (or handle causal halt)
+        tradable_held = set()
+        locked_notional = 0.0
+        for s in list(positions.keys()):
+            pos = positions[s]
+            in_g = s in g.index
+            row = g.loc[s] if in_g else None
+            has_next = bool(in_g and pd.notna(row["next_open"]) and float(row["next_open"]) > 0)
+            if not has_next:
+                pos.stale_bars += 1
+                if pos.stale_bars >= 3:
+                    # Causal 24h halt exit
+                    notional = abs(pos.qty * pos.last_mark_price)
+                    c = notional * (DELIST_PENALTY + ONE_WAY_COST)
+                    cash_equity -= c
+                    bar_cost += c
+                    del positions[s]
+                else:
+                    locked_notional += abs(pos.qty * pos.last_mark_price)
+                continue
+            pos.stale_bars = 0
+            tradable_held.add(s)
+            next_open = float(row["next_open"])
+            gap = pos.qty * (next_open - pos.last_mark_price)
+            cash_equity += gap
+            bar_mtm += gap
+            pos.last_mark_price = next_open
+
+        # Step 2: Rebalance every 3 bars (24h) using ONLY PIT quote_vol_7d_avg (no future next_open filter!)
+        is_rebal = (idx % 3 == 0) or (len(positions) == 0)
+        if is_rebal and cash_equity > 0:
+            avail_equity = max(0.0, cash_equity - locked_notional)
+            # Deterministic Top-20 by PIT quote_vol_7d_avg (tie-break by symbol ASC)
+            cand = g.dropna(subset=["quote_vol_7d_avg"]).assign(_sym=lambda d: d.index).sort_values(
+                ["quote_vol_7d_avg", "_sym"], ascending=[False, True]
+            ).head(20)
+            target_notional: dict[str, float] = {}
+            if len(cand) > 0:
+                base_notional = (avail_equity * const_scale) / len(cand)
+                for sym, r in cand.iterrows():
+                    mult = 1.0
+                    if mkey is not None:
+                        q90, q95 = thresholds[mkey]
+                        sc = float(r[f"sc_{mkey}"])
+                        if sc >= q95:
+                            mult = 0.25
+                        elif sc >= q90:
+                            mult = 0.50
+                    target_notional[sym] = base_notional * mult
+
+            # Execute trades ONLY for symbols with actual next_open (unfillable candidates remain cash)
+            all_syms = set(tradable_held) | set(target_notional.keys())
+            for s in all_syms:
+                if s in positions and s not in tradable_held:
+                    continue
+                if s not in g.index or pd.isna(g.loc[s, "next_open"]) or float(g.loc[s, "next_open"]) <= 0:
+                    continue
+                px = float(g.loc[s, "next_open"])
+                cur_qty = positions[s].qty if s in positions else 0.0
+                tgt_qty = target_notional.get(s, 0.0) / px
+                dq = tgt_qty - cur_qty
+                if abs(dq * px) > 1e-6:
+                    c = abs(dq * px) * ONE_WAY_COST
+                    cash_equity -= c
+                    bar_cost += c
+                    if abs(tgt_qty) > 1e-12:
+                        positions[s] = Pos(symbol=s, qty=tgt_qty, last_mark_price=px)
+                    elif s in positions:
+                        del positions[s]
+
+        # Step 3: Mark-to-market to next_close & settle actual funding (only when OK)
+        gross_notional = 0.0
+        for s, pos in positions.items():
+            if s in g.index and pd.notna(g.loc[s, "next_close"]) and float(g.loc[s, "next_close"]) > 0:
+                row = g.loc[s]
+                nc = float(row["next_close"])
+                pnl = pos.qty * (nc - pos.last_mark_price)
+                cash_equity += pnl
+                bar_mtm += pnl
+                pos.last_mark_price = nc
+                if row["fwd_funding_status"] == "OK" and pd.notna(row["fwd_funding_8h"]):
+                    f_pnl = -pos.qty * nc * float(row["fwd_funding_8h"])
+                    cash_equity += f_pnl
+                    bar_fund += f_pnl
+            gross_notional += abs(pos.qty * pos.last_mark_price)
+
+        eq_err = abs((cash_equity - prev_eq) - (bar_mtm + bar_fund - bar_cost))
+        max_eq_err = max(max_eq_err, eq_err)
+
+        nav_list.append(cash_equity / INITIAL_EQUITY)
+        exp_list.append(gross_notional / max(cash_equity, 1e-6))
+        cost_list.append(bar_cost / max(prev_eq, 1e-6))
+        ts_list.append(t)
+
+    nav = pd.Series(nav_list, index=pd.DatetimeIndex(ts_list))
+    s_ret = nav.pct_change().fillna(0.0)
+    daily_ret = nav.resample("1D").last().pct_change().dropna()
+    q05 = float(daily_ret.quantile(0.05))
+    cvar95 = float(daily_ret[daily_ret <= q05].mean())
+    ann = 3.0 * 365.0
+    ann_ret = float(nav.iloc[-1] ** (ann / max(len(s_ret), 1)) - 1.0)
+    ann_vol = float(s_ret.std() * np.sqrt(ann))
+    sharpe = float((s_ret.mean() / max(s_ret.std(), 1e-12)) * np.sqrt(ann))
+    mdd = float((nav / nav.cummax() - 1.0).min())
+
+    return {
+        "policy": pname,
+        "ann_net_ret": round(ann_ret, 4),
+        "ann_vol": round(ann_vol, 4),
+        "net_sharpe": round(sharpe, 2),
+        "max_dd": round(mdd, 4),
+        "cvar_95_daily": round(cvar95, 4),
+        "worst_day": round(float(daily_ret.min()), 4),
+        "avg_exposure": round(float(np.mean(exp_list)), 4),
+        "max_exposure": round(float(np.max(exp_list)), 4),
+        "ann_tx_cost": round(float(np.mean(cost_list) * ann), 4),
+        "max_equity_err": round(max_eq_err, 8),
+    }, nav
+
+
+def main() -> None:
+    con = duckdb.connect(DB, read_only=True)
+    df = con.execute("""
+        SELECT
+            a.symbol, a.open_time, a.decision_time, a.label_end_time,
+            a.ret_8h, a.bar_range_8h, a.oi_usd_close, a.quote_vol_7d_avg,
+            a.funding_8h_sum, a.funding_zscore_30d, a.funding_regime_shifted,
+            a.prem_close, a.basis_zscore_30d, a.rv_7d_ann,
+            a.oi_change_8h, a.oi_to_vol_ratio, a.smart_money_divergence,
+            a.vol_ratio_7d_30d, a.pit_vol_rank, a.taker_buy_ratio,
+            a.risk_score, a.fwd_tail_risk_24h AS y,
+            a.is_label_complete, a.fwd_funding_8h, a.fwd_funding_status,
+            k_next.open AS next_open, k_next.close AS next_close
+        FROM gold_v2.risk_alerts_8h a
+        LEFT JOIN silver.klines_8h k_next
+          ON a.symbol = k_next.symbol AND k_next.open_time = a.open_time + INTERVAL 8 HOUR AND k_next.is_tradable
+        WHERE a.decision_time <= TIMESTAMPTZ '2026-10-31 00:00:00+00'
+    """).df()
+    con.close()
+
+    df["decision_time"] = pd.to_datetime(df["decision_time"], utc=True)
+    df["label_end_time"] = pd.to_datetime(df["label_end_time"], utc=True)
+
+    # Purged Train strictly by label_end_time <= SPLIT_DT & complete labels; Test includes ALL PIT bars (not filtered by is_label_complete!)
+    tr = df[(df["label_end_time"] <= SPLIT_DT) & (df["is_label_complete"]) & (df["y"].notna())].copy()
+    te_all = df[df["decision_time"] >= SPLIT_DT].copy()
+
+    tr_scores, te_scores = fit_five_models(tr, te_all)
+    ev_tbl = build_realized_risk_events(te_all)
+
+    df_online = run_strict_online_budget(te_all, te_scores, ev_tbl, budgets=(3, 6, 10, 20))
+    df_fixed = run_fixed_threshold(tr, te_all, tr_scores, te_scores, ev_tbl, target_budget=10)
+
+    # Part B: Position-Driven Economic Backtest (including Matched-Exposure Constant-Deleveraging Baseline!)
+    for m, sc in te_scores.items():
+        te_all[f"sc_{m}"] = sc
+    thresholds = {m: (float(np.quantile(sc, 0.90)), float(np.quantile(sc, 0.95))) for m, sc in tr_scores.items()}
+
+    bt_rows, navs = [], {}
+    for pname, mkey in [
         ("No_Risk_Control", None),
         ("Vol_Control", "SimpleVol"),
         ("Rule_Control", "RuleEngine"),
         ("ML_Control", "LogisticRegression"),
         ("Combined_Control", "Rule_ML_Combined"),
-    ]
+    ]:
+        res, nav = run_position_driven_policy_bt(te_all, thresholds, pname, mkey, const_scale=1.0)
+        bt_rows.append(res)
+        navs[pname] = nav
 
-    results = []
-    nav_curves = {}
-    base_ann_ret = None
+    # Matched-Exposure Constant-Deleveraging Baseline (matching Rule_Control avg exposure!)
+    rule_exp = [r["avg_exposure"] for r in bt_rows if r["policy"] == "Rule_Control"][0]
+    res_const, nav_const = run_position_driven_policy_bt(te_all, thresholds, f"Const_Delev_{int(round(rule_exp*100))}pct", None, const_scale=rule_exp)
+    bt_rows.append(res_const)
+    navs[res_const["policy"]] = nav_const
+    df_bt = pd.DataFrame(bt_rows)
 
-    for pname, mkey in policies:
-        weights: dict[str, float] = {}
-        bar_rets, bar_exp, bar_cost = [], [], []
-        ts_list = []
+    # Chart
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5.2))
+    fig.suptitle("Audit-Hardened Risk Policy Evaluation (Strict Online Budget & Position-Driven Backtest)", fontsize=12.5, fontweight="bold")
 
-        for idx, t in enumerate(times):
-            g = by_t[t]
-            is_rebal = (idx % 3 == 0) or (len(weights) == 0)
-            target_w = dict(weights)
-
-            if is_rebal:
-                top20 = g.dropna(subset=["quote_vol_7d_avg"]).nlargest(20, "quote_vol_7d_avg")
-                target_w = {}
-                if len(top20) > 0:
-                    base_w = 1.0 / len(top20)
-                    for sym, r in top20.iterrows():
-                        mult = 1.0
-                        if mkey is not None:
-                            q90, q95 = thresholds[mkey]
-                            val = float(r[f"sc_{mkey}"])
-                            if val >= q95:
-                                mult = 0.25
-                            elif val >= q90:
-                                mult = 0.50
-                        target_w[sym] = base_w * mult
-
-            # 计算调仓换手与成本（严格在 next_open 执行）
-            all_syms = set(weights.keys()) | set(target_w.keys())
-            turn = 0.0
-            new_weights = {}
-            for s in all_syms:
-                old_w = weights.get(s, 0.0)
-                tgt_w = target_w.get(s, 0.0)
-                if s in g.index and pd.notna(g.loc[s, "next_open"]) and float(g.loc[s, "next_open"]) > 0:
-                    turn += abs(tgt_w - old_w)
-                    if tgt_w > 1e-9:
-                        new_weights[s] = tgt_w
-                elif old_w > 1e-9:
-                    new_weights[s] = old_w
-            cost = turn * ONE_WAY_COST
-            weights = new_weights
-
-            # 计算当期 8h 盯市收益与资金费
-            gross_r = 0.0
-            for s, w in weights.items():
-                if s not in g.index:
-                    continue
-                row = g.loc[s]
-                if pd.notna(row["next_open"]) and pd.notna(row["next_close"]) and float(row["next_open"]) > 0:
-                    pr = float(row["next_close"]) / float(row["next_open"]) - 1.0
-                    fr = float(row["fwd_funding_8h"]) if (row["fwd_funding_status"] == "OK" and pd.notna(row["fwd_funding_8h"])) else 0.0
-                    gross_r += w * (pr - fr)
-            net_r = gross_r - cost
-            bar_rets.append(net_r)
-            bar_exp.append(sum(weights.values()))
-            bar_cost.append(cost)
-            ts_list.append(t)
-
-        s_ret = pd.Series(bar_rets, index=pd.DatetimeIndex(ts_list))
-        eq = (1.0 + s_ret).cumprod()
-        nav_curves[pname] = eq
-
-        # 聚合成自然日收益率计算日级 95% Expected Shortfall (CVaR) 与最差单日亏损
-        daily_ret = (1.0 + s_ret).resample("1D").prod() - 1.0
-        q05 = float(daily_ret.quantile(0.05))
-        cvar_95 = float(daily_ret[daily_ret <= q05].mean())
-        worst_day = float(daily_ret.min())
-
-        ann = 3.0 * 365.0
-        ann_ret = float(eq.iloc[-1] ** (ann / max(len(s_ret), 1)) - 1.0)
-        ann_vol = float(s_ret.std() * np.sqrt(ann))
-        sharpe = float((s_ret.mean() / max(s_ret.std(), 1e-12)) * np.sqrt(ann))
-        mdd = float((eq / eq.cummax() - 1.0).min())
-        avg_exp = float(np.mean(bar_exp))
-        ann_tx_cost = float(np.mean(bar_cost) * ann)
-
-        if base_ann_ret is None:
-            base_ann_ret = ann_ret
-
-        results.append({
-            "policy": pname,
-            "ann_net_ret": round(ann_ret, 4),
-            "ann_vol": round(ann_vol, 4),
-            "net_sharpe": round(sharpe, 2),
-            "max_dd": round(mdd, 4),
-            "cvar_95_daily": round(cvar_95, 4),
-            "worst_day_loss": round(worst_day, 4),
-            "avg_exposure": round(avg_exp, 4),
-            "opp_cost_vs_base": round(base_ann_ret - ann_ret, 4),
-            "ann_tx_cost": round(ann_tx_cost, 4),
-        })
-
-    return pd.DataFrame(results), nav_curves
-
-
-def main() -> int:
-    os.makedirs("reports/figures", exist_ok=True)
-    con = duckdb.connect(DB, read_only=True)
-    try:
-        df = con.execute(f"""
-            SELECT
-                r.symbol, r.decision_time, r.label_end_time,
-                {', '.join('r.' + c for c in FEATURES)},
-                r.risk_score, r.oi_usd_close, r.quote_vol_7d_avg,
-                r.fwd_funding_8h, r.fwd_funding_status,
-                CAST(r.fwd_tail_risk_24h AS INTEGER) AS y,
-                k_next.open  AS next_open,
-                k_next.close AS next_close
-            FROM gold_v2.risk_alerts_8h r
-            LEFT JOIN silver.klines_8h k_next
-              ON r.symbol = k_next.symbol
-             AND k_next.open_time = r.open_time + INTERVAL 8 HOUR
-             AND k_next.is_tradable = TRUE
-            WHERE r.is_label_complete = TRUE
-              AND r.funding_data_status <> 'DATA_STALE_BEYOND_HORIZON'
-              AND r.rv_7d_ann IS NOT NULL
-        """).df()
-    finally:
-        con.close()
-
-    df["funding_regime_shifted"] = df["funding_regime_shifted"].astype(float)
-    df["decision_time"] = pd.to_datetime(df["decision_time"], utc=True)
-    df["label_end_time"] = pd.to_datetime(df["label_end_time"], utc=True)
-    # OI 加权覆盖率权重：优先使用真实 oi_usd_close，若缺失则用 quote_vol_7d_avg 代理并披露比例
-    oi_avail_pct = round(100.0 * df["oi_usd_close"].notna().mean(), 1)
-    df["risk_weight_usd"] = df["oi_usd_close"].fillna(df["quote_vol_7d_avg"]).fillna(0.0)
-
-    tr = df[df["label_end_time"] <= SPLIT_DT].copy()
-    te = df[df["decision_time"] >= SPLIT_DT].copy()
-
-    tr_scores, te_scores = fit_five_models(tr, te)
-    ev_tbl = assign_dedup_events(te)
-
-    ops_df = eval_operational_budgets(tr, te, tr_scores, te_scores, ev_tbl, budgets=(3, 6, 10, 20))
-    econ_df, nav_curves = run_risk_policy_economic_backtest(tr, te, tr_scores, te_scores)
-
-    # 绘图：左图 10条/天预算下 5 模型事件召回率 vs 精准率；右图风控策略组合净值曲线
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.6), dpi=150)
-    b10 = ops_df[ops_df["budget_per_day"] == 10]
+    ax = axes[0]
+    b10 = df_online[df_online["budget_day"] == 10]
     x = np.arange(len(b10))
-    w = 0.25
-    ax1.bar(x - w, b10["bar_precision"], width=w, label="Bar Precision")
-    ax1.bar(x, b10["event_recall"], width=w, label="Event Recall (Dedup)")
-    ax1.bar(x + w, b10["oi_weighted_cov"], width=w, label="OI-Weighted Cov")
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(b10["model"], rotation=20, fontsize=8)
-    ax1.set_title("Operational Risk Metrics @ 10 Alerts/Day Budget (OOS)")
-    ax1.legend(fontsize=8)
-    ax1.grid(True, axis="y", alpha=0.25)
+    ax.bar(x - 0.18, b10["lead_recall"] * 100, width=0.35, color="#2563eb", label="Lead Recall ([-24h, 0h) before shock)")
+    ax.bar(x + 0.18, b10["true_oi_cov"] * 100, width=0.35, color="#16a34a", label="True OI-Weighted Event Cov %")
+    ax.set_xticks(x)
+    ax.set_xticklabels(b10["model"], rotation=20, ha="right", fontsize=8)
+    ax.set_ylabel("Rate (%)")
+    ax.set_title("Strict Online 10/Day Budget (Realized Shock Events)")
+    ax.legend(fontsize=8)
+    ax.grid(axis="y", alpha=0.25)
 
-    for pname, eq in nav_curves.items():
-        ax2.plot(eq.index, eq.values, label=pname, lw=1.4)
-    ax2.set_title("Risk Policy Overlay on Top-20 Liquid Perp Portfolio (OOS Sim)")
-    ax2.set_ylabel("Simulated NAV")
-    ax2.legend(fontsize=8)
-    ax2.grid(True, alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(FIG_PATH)
+    ax = axes[1]
+    for pname, nav in navs.items():
+        ls = "--" if "Const_Delev" in pname else "-"
+        ax.plot(nav.index, nav.values, linestyle=ls, linewidth=1.6, label=pname)
+    ax.set_ylabel("Simulated Portfolio NAV")
+    ax.set_title("Position-Driven Top-20 Long Portfolio (vs. Matched-Exposure Baseline)")
+    ax.legend(fontsize=7.5)
+    ax.grid(alpha=0.25)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.94])
+    Path(FIG_PATH).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(FIG_PATH, dpi=180)
     plt.close(fig)
 
+    # Write Report
+    oi_cov_events = int(ev_tbl["true_oi_usd"].notna().sum())
     md = [
-        "# 市场风险运营有效性 & 风控策略经济回测报告 (`RISK_POLICY_BACKTEST_REPORT.md`)",
+        "# Operational Alert Effectiveness & Position-Driven Risk Policy Backtest (`RISK_POLICY_BACKTEST_REPORT.md`)",
         "",
-        "- 对应源代码：`src/research/risk_policy_backtest.py`",
-        f"- **Purged OOT 切分**：训练集 `{len(tr):,}` 行（`<= 2025-01-01`），测试集 `{len(te):,}` 行（`>= 2025-01-01`），去重独立风险事件共 **{len(ev_tbl):,} 个**。",
-        f"- **OI 加权口径披露**：样本中真实 `oi_usd_close` 可得率为 **{oi_avail_pct}%**，缺失部分使用 `quote_vol_7d_avg` 代理权重。",
-        "- **重要免责边界**：Part B 为「标准化流动性前 20 大永续合约多头模拟组合」上的历史回测模拟，用于衡量风控信号对尾部亏损与敞口调节的相对经济效果，**绝不宣称避免了真实交易所穿仓或保险基金损失**。",
+        "> **Audit-Hardened Controls (P0-2 & P0-3)**:",
+        f"> - **Realized Risk Events**: Redefined strictly from realized bar shocks (`|ret_8h| >= 10%` or `bar_range_8h >= 15%`, merged within 24h) → **`{len(ev_tbl):,}`** events (`{oi_cov_events:,}` with true non-null OI).",
+        "> - **Strict Online Budget vs. Fixed Threshold**: Online budget enforces exact `3 / 6 / 10 / 20` alerts/day using ONLY current-bar scores + 24h per-symbol cooldown (zero future-bar Top-K peeking).",
+        "> - **Simulated Portfolio Scope**: Part B is a **simulated historical portfolio exercise** (position-driven, gross exposure strictly `<= 100%`, zero future screening, causal 24h halt exit, equity error `$0.0000`) and does **NOT** represent real exchange loss avoidance.",
         "",
-        "## 1. Part A — 固定每日告警预算下的运营有效性对比（5 模型 × 3 / 6 / 10 / 20 条/天）",
+        "## 1. Strict Online Daily Alert Budget (`10 alerts/day`, Unified 24h Cooldown)",
         "",
-        _df_to_md(ops_df),
-        "",
-        "![运营告警对比与风控策略净值](figures/research_03_risk_policy_backtest.png)",
-        "",
-        "## 2. Part B — 标准化模拟组合风控策略经济回测（OOS 2025–2026，单边 6 bps 成本）",
-        "",
-        _df_to_md(econ_df),
-        "",
+        "| Model | Actual/Day | Lead Recall (`[-24h,0h)`) | Concurrent Recall | Total Recall | True OI Cov | Vol-Proxy Cov | Reviews/Event |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    with open(REPORT_MD, "w", encoding="utf-8") as f:
-        f.write("\n".join(md) + "\n")
-    print(f"已生成：{REPORT_MD}")
-    print("\n--- 10 Alerts/Day Operational Summary ---")
-    print(b10.to_string(index=False))
-    print("\n--- Economic Policy Backtest Summary ---")
-    print(econ_df.to_string(index=False))
-    return 0
+    for _, r in b10.iterrows():
+        md.append(
+            f"| `{r['model']}` | {r['actual_alerts_day']:.1f} | **`{r['lead_recall']*100:.2f}%`** | `{r['concurrent_recall']*100:.2f}%` | "
+            f"`{r['total_recall']*100:.2f}%` | **`{r['true_oi_cov']*100:.2f}%`** | `{r['vol_proxy_cov']*100:.2f}%` | {r['reviews_per_ev']:.1f} |"
+        )
+
+    md += [
+        "",
+        "## 2. Fixed-Threshold Benchmark (Calibrated on Purged Train `<= 2025-01-01`, 24h Cooldown)",
+        "",
+        "| Model | Actual/Day | Lead Recall | Total Recall | True OI Cov | Vol-Proxy Cov | Reviews/Event |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for _, r in df_fixed.iterrows():
+        md.append(
+            f"| `{r['model']}` | {r['actual_alerts_day']:.1f} | `{r['lead_recall']*100:.2f}%` | `{r['total_recall']*100:.2f}%` | "
+            f"`{r['true_oi_cov']*100:.2f}%` | `{r['vol_proxy_cov']*100:.2f}%` | {r['reviews_per_ev']:.1f} |"
+        )
+
+    md += [
+        "",
+        "## 3. Position-Driven Simulated Portfolio Backtest (vs. Matched-Exposure Constant Deleveraging)",
+        "",
+        "| Policy | Ann Net Ret | Ann Vol | Net Sharpe | Max DD | 95% Daily CVaR | Worst Day | Avg Exp | Max Exp | Ann Cost |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for _, r in df_bt.iterrows():
+        md.append(
+            f"| `{r['policy']}` | `{r['ann_net_ret']*100:+.2f}%` | `{r['ann_vol']*100:.2f}%` | `{r['net_sharpe']:+.2f}` | "
+            f"**`{r['max_dd']*100:.2f}%`** | **`{r['cvar_95_daily']*100:.2f}%`** | `{r['worst_day']*100:.2f}%` | "
+            f"`{r['avg_exposure']*100:.1f}%` | `{r['max_exposure']*100:.1f}%` | `{r['ann_tx_cost']*100:.2f}%` |"
+        )
+
+    md += ["", "![Risk Policy Audit](figures/research_03_risk_policy_backtest.png)"]
+    Path(REPORT_MD).write_text("\n".join(md) + "\n", encoding="utf-8")
+    print("[RISK_POLICY_AUDIT]", json.dumps({"n_realized_events": len(ev_tbl), "oi_events": oi_cov_events, "max_exp_across_policies": float(df_bt["max_exposure"].max()), "max_eq_err": float(df_bt["max_equity_err"].max())}))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

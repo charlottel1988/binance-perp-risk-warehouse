@@ -1,6 +1,8 @@
 # Binance Perpetual Futures Data Warehouse & Market Risk Analytics
 
-> **Large-Scale Crypto Derivatives Data Warehouse, Market Risk Modeling & Factor Research** | Built on **52.4M real 5-minute rows** across **470 Binance USDⓈ-M perpetual contracts** (including 149 delisted contracts to eliminate survivorship bias, `2023-01` to `2026-11`).
+> **Large-Scale Crypto Derivatives Data Warehouse, Market Risk Modeling & Factor Research** | Built on **52.4M real 5-minute rows** across **470 Binance USDⓈ-M perpetual contracts** (including 149 history-inferred delisted contracts to mitigate survivorship bias, `2023-01` to `2026-11`).
+>
+> **Audit Branch Note**: See [`AUDIT_FINAL_REPORT.md`](AUDIT_FINAL_REPORT.md) for the complete P0-1..P0-5 audit fixes (strict online 10/day alert budget, realized-shock event timing, position-driven matched-exposure backtest, 21 deduplicated factors with HAC-FDR, causal halt exit, and `SEED=42` raw `.zip` reconciliation).
 >
 > **Tech Stack**: `Python` · `SQL` · `DuckDB` (Bronze → Silver → Gold) · `pandas` · `PyArrow` · `scikit-learn` · `matplotlib` · `pytest`
 
