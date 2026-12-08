@@ -1,44 +1,39 @@
-# 市场风险运营有效性 & 风控策略经济回测报告 (`RISK_POLICY_BACKTEST_REPORT.md`)
+# Operational Alert Effectiveness & Position-Driven Risk Policy Backtest (`RISK_POLICY_BACKTEST_REPORT.md`)
 
-- 对应源代码：`src/research/risk_policy_backtest.py`
-- **Purged OOT 切分**：训练集 `213,684` 行（`<= 2025-01-01`），测试集 `351,374` 行（`>= 2025-01-01`），去重独立风险事件共 **5,709 个**。
-- **OI 加权口径披露**：样本中真实 `oi_usd_close` 可得率为 **97.4%**，缺失部分使用 `quote_vol_7d_avg` 代理权重。
-- **重要免责边界**：Part B 为「标准化流动性前 20 大永续合约多头模拟组合」上的历史回测模拟，用于衡量风控信号对尾部亏损与敞口调节的相对经济效果，**绝不宣称避免了真实交易所穿仓或保险基金损失**。
+> **Audit-Hardened Controls (P0-2 & P0-3)**:
+> - **Realized Risk Events**: Redefined strictly from realized bar shocks (`|ret_8h| >= 10%` or `bar_range_8h >= 15%`, merged within 24h) → **`5,198`** events (`5,008` with true non-null OI).
+> - **Strict Online Budget vs. Fixed Threshold**: Online budget enforces exact `3 / 6 / 10 / 20` alerts/day using ONLY current-bar scores + 24h per-symbol cooldown (zero future-bar Top-K peeking).
+> - **Simulated Portfolio Scope**: Part B is a **simulated historical portfolio exercise** (position-driven, gross exposure strictly `<= 100%`, zero future screening, causal 24h halt exit, equity error `$0.0000`) and does **NOT** represent real exchange loss avoidance.
 
-## 1. Part A — 固定每日告警预算下的运营有效性对比（5 模型 × 3 / 6 / 10 / 20 条/天）
+## 1. Strict Online Daily Alert Budget (`10 alerts/day`, Unified 24h Cooldown)
 
-| budget_per_day | model | actual_alerts_day | bar_precision | bar_recall | event_recall | median_lead_h | dup_alert_rate | reviews_per_event | oi_weighted_cov |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 3 | SimpleVol | 15.10 | 0.3817 | 0.2174 | 0.1492 | 48.00 | 0.9514 | 12.40 | 0.0945 |
-| 3 | RuleEngine | 11.70 | 0.2816 | 0.1243 | 0.2673 | 8.0000 | 0.4980 | 5.4000 | 0.1327 |
-| 3 | LogisticRegression | 12.70 | 0.4554 | 0.2182 | 0.2591 | 0.0000 | 0.7429 | 6.0000 | 0.1412 |
-| 3 | HistGBDT | 8.7000 | 0.5087 | 0.1662 | 0.2084 | 0.0000 | 0.6574 | 5.1000 | 0.1071 |
-| 3 | Rule_ML_Combined | 16.70 | 0.4125 | 0.2599 | 0.2962 | 24.00 | 0.7636 | 6.9000 | 0.1557 |
-| 6 | SimpleVol | 22.10 | 0.3291 | 0.2739 | 0.2039 | 48.00 | 0.9523 | 13.30 | 0.1224 |
-| 6 | RuleEngine | 16.50 | 0.2642 | 0.1644 | 0.3135 | 16.00 | 0.5895 | 6.4000 | 0.1554 |
-| 6 | LogisticRegression | 20.10 | 0.3825 | 0.2888 | 0.3365 | 24.00 | 0.7645 | 7.3000 | 0.1855 |
-| 6 | HistGBDT | 13.80 | 0.4310 | 0.2245 | 0.2759 | 16.00 | 0.6977 | 6.1000 | 0.1434 |
-| 6 | Rule_ML_Combined | 26.70 | 0.3284 | 0.3299 | 0.3673 | 32.00 | 0.7913 | 8.9000 | 0.1901 |
-| 10 | SimpleVol | 29.30 | 0.2957 | 0.3257 | 0.2508 | 48.00 | 0.9541 | 14.30 | 0.1485 |
-| 10 | RuleEngine | 36.80 | 0.2202 | 0.3047 | 0.3924 | 40.00 | 0.8305 | 11.50 | 0.1947 |
-| 10 | LogisticRegression | 28.70 | 0.3220 | 0.3479 | 0.4164 | 32.00 | 0.7746 | 8.4000 | 0.2372 |
-| 10 | HistGBDT | 20.20 | 0.3713 | 0.2815 | 0.3435 | 24.00 | 0.7317 | 7.2000 | 0.1792 |
-| 10 | Rule_ML_Combined | 38.10 | 0.2693 | 0.3864 | 0.4218 | 40.00 | 0.8311 | 11.10 | 0.2135 |
-| 20 | SimpleVol | 45.70 | 0.2366 | 0.4070 | 0.3437 | 48.00 | 0.9535 | 16.30 | 0.2071 |
-| 20 | RuleEngine | 70.70 | 0.1758 | 0.4677 | 0.5367 | 48.00 | 0.8337 | 16.10 | 0.2674 |
-| 20 | LogisticRegression | 45.70 | 0.2533 | 0.4359 | 0.5420 | 32.00 | 0.7816 | 10.30 | 0.3480 |
-| 20 | HistGBDT | 33.90 | 0.2928 | 0.3733 | 0.4481 | 32.00 | 0.7703 | 9.2000 | 0.2424 |
-| 20 | Rule_ML_Combined | 68.40 | 0.1920 | 0.4942 | 0.5483 | 48.00 | 0.8592 | 15.30 | 0.2790 |
+| Model | Actual/Day | Lead Recall (`[-24h,0h)`) | Concurrent Recall | Total Recall | True OI Cov | Vol-Proxy Cov | Reviews/Event |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SimpleVol` | 10.0 | **`16.58%`** | `21.43%` | `28.36%` | **`19.74%`** | `33.61%` | 4.5 |
+| `RuleEngine` | 10.0 | **`14.04%`** | `27.36%` | `36.46%` | **`24.78%`** | `32.57%` | 3.5 |
+| `LogisticRegression` | 10.0 | **`11.97%`** | `45.73%` | `50.77%` | **`33.86%`** | `45.95%` | 2.5 |
+| `HistGBDT` | 10.0 | **`12.81%`** | `36.49%` | `42.13%` | **`25.68%`** | `41.05%` | 3.1 |
+| `Rule_ML_Combined` | 10.0 | **`13.52%`** | `37.55%` | `43.84%` | **`28.80%`** | `41.57%` | 2.9 |
 
-![运营告警对比与风控策略净值](figures/research_03_risk_policy_backtest.png)
+## 2. Fixed-Threshold Benchmark (Calibrated on Purged Train `<= 2025-01-01`, 24h Cooldown)
 
-## 2. Part B — 标准化模拟组合风控策略经济回测（OOS 2025–2026，单边 6 bps 成本）
+| Model | Actual/Day | Lead Recall | Total Recall | True OI Cov | Vol-Proxy Cov | Reviews/Event |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SimpleVol` | 10.0 | `17.03%` | `30.63%` | `20.16%` | `37.23%` | 4.2 |
+| `RuleEngine` | 16.4 | `24.11%` | `49.00%` | `31.48%` | `40.84%` | 4.3 |
+| `LogisticRegression` | 14.3 | `17.89%` | `80.36%` | `73.76%` | `80.97%` | 2.3 |
+| `HistGBDT` | 10.3 | `12.37%` | `48.29%` | `30.64%` | `50.07%` | 2.7 |
+| `Rule_ML_Combined` | 17.2 | `25.57%` | `61.62%` | `41.35%` | `53.29%` | 3.6 |
 
-| policy | ann_net_ret | ann_vol | net_sharpe | max_dd | cvar_95_daily | worst_day_loss | avg_exposure | opp_cost_vs_base | ann_tx_cost |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No_Risk_Control | -0.5201 | 0.6964 | -0.7000 | -0.8353 | -0.0864 | -0.1895 | 1.1064 | 0.0000 | 0.0150 |
-| Vol_Control | -0.4153 | 0.5751 | -0.6400 | -0.7286 | -0.0735 | -0.1797 | 0.9224 | -0.1048 | 0.0148 |
-| Rule_Control | -0.4324 | 0.5843 | -0.6800 | -0.7450 | -0.0732 | -0.1515 | 0.9120 | -0.0877 | 0.0222 |
-| ML_Control | -0.4705 | 0.5744 | -0.8200 | -0.7740 | -0.0732 | -0.1797 | 0.9286 | -0.0496 | 0.0215 |
-| Combined_Control | -0.4440 | 0.5759 | -0.7300 | -0.7509 | -0.0734 | -0.1619 | 0.9209 | -0.0761 | 0.0199 |
+## 3. Position-Driven Simulated Portfolio Backtest (vs. Matched-Exposure Constant Deleveraging)
 
+| Policy | Ann Net Ret | Ann Vol | Net Sharpe | Max DD | 95% Daily CVaR | Worst Day | Avg Exp | Max Exp | Ann Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `No_Risk_Control` | `-42.60%` | `71.65%` | `-0.42` | **`-78.44%`** | **`-8.34%`** | `-18.89%` | `99.9%` | `103.8%` | `2.40%` |
+| `Vol_Control` | `-30.02%` | `58.69%` | `-0.32` | **`-69.97%`** | **`-7.08%`** | `-17.89%` | `89.8%` | `100.0%` | `2.11%` |
+| `Rule_Control` | `-32.37%` | `59.10%` | `-0.37` | **`-68.32%`** | **`-7.03%`** | `-14.99%` | `88.4%` | `100.0%` | `2.76%` |
+| `ML_Control` | `-38.70%` | `56.67%` | `-0.58` | **`-70.32%`** | **`-6.98%`** | `-17.90%` | `89.3%` | `100.0%` | `2.65%` |
+| `Combined_Control` | `-36.41%` | `57.14%` | `-0.51` | **`-68.07%`** | **`-7.01%`** | `-16.08%` | `88.8%` | `100.0%` | `2.44%` |
+| `Const_Delev_88pct` | `-37.01%` | `63.33%` | `-0.42` | **`-73.66%`** | **`-7.38%`** | `-16.70%` | `88.4%` | `93.5%` | `2.12%` |
+
+![Risk Policy Audit](figures/research_03_risk_policy_backtest.png)
